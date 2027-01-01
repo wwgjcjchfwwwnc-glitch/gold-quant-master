@@ -18,27 +18,37 @@ def fetch_yahoo(symbol, interval="15m", range_str="5d"):
     p2 = "query1." + "finance." + "yahoo." + "com"
     p3 = "/v8/finance/chart/" + symbol + f"?interval={interval}&range={range_str}"
     url = p1 + p2 + p3
-    headers = {"User-Agent": "Mozilla/5.0"}
-    res = requests.get(url, headers=headers, timeout=15).json()
-    result = res["chart"]["result"][0]
-    timestamps = result["timestamp"]
-    quote = result["indicators"]["quote"][0]
-    
-    bars = []
-    for i in range(len(timestamps)):
-        if quote["open"][i] is not None and quote["close"][i] is not None:
-            bars.append({
-                "t": time.strftime('%H:%M', time.gmtime(timestamps[i])),
-                "o": round(quote["open"][i], 2),
-                "h": round(quote["high"][i], 2),
-                "l": round(quote["low"][i], 2),
-                "c": round(quote["close"][i], 2),
-                "v": quote["volume"][i] or 0
-            })
-    return bars
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    try:
+        res = requests.get(url, headers=headers, timeout=15).json()
+        result_list = res.get("chart", {}).get("result")
+        if not result_list or "timestamp" not in result_list[0]:
+            print(f"تحذير: لم ترجع بيانات صالحة للرمز {symbol} (السوق مغلق أو عطلة)")
+            return []
+
+        result = result_list[0]
+        timestamps = result["timestamp"]
+        quote = result["indicators"]["quote"][0]
+
+        bars = []
+        for i in range(len(timestamps)):
+            if quote["open"][i] is not None and quote["close"][i] is not None:
+                bars.append({
+                    "t": time.strftime('%H:%M', time.gmtime(timestamps[i])),
+                    "o": round(quote["open"][i], 2),
+                    "h": round(quote["high"][i], 2),
+                    "l": round(quote["low"][i], 2),
+                    "c": round(quote["close"][i], 2),
+                    "v": quote["volume"][i] or 0
+                })
+        return bars
+    except Exception as e:
+        print(f"خطأ في الاتصال لجلب {symbol}: {e}")
+        return []
 
 def check_news_shield():
-    # درع حماية الأخبار الاقتصادية (يفحص أخبار الدولار عالية التأثير)
     try:
         p1 = "https" + "://nfs.faireconomy." + "media/ff_calendar_thisweek.json"
         news = requests.get(p1, timeout=10).json()
@@ -54,37 +64,39 @@ def check_news_shield():
         return True, "تعذر فحص الأجندة (استمرار التحليل)"
 
 def check_intermarket():
-    # رادار الأسواق المرتبطة (الدولار DXY، السندات US10Y، الفضة SI=F)
     score_buy = 0
     score_sell = 0
     details = []
     try:
-        dxy = fetch_yahoo("DX-Y.NYB", "15m", "1d")[-5:]
-        if dxy[-1]['c'] < dxy[0]['o']:
-            score_buy += 1
-            details.append("الدولار هابط (يدعم الشراء)")
-        elif dxy[-1]['c'] > dxy[0]['o']:
-            score_sell += 1
-            details.append("الدولار صاعد (يدعم البيع)")
+        dxy = fetch_yahoo("DX-Y.NYB", "15m", "5d")[-5:]
+        if len(dxy) >= 2:
+            if dxy[-1]['c'] < dxy[0]['o']:
+                score_buy += 1
+                details.append("الدولار هابط (يدعم الشراء)")
+            elif dxy[-1]['c'] > dxy[0]['o']:
+                score_sell += 1
+                details.append("الدولار صاعد (يدعم البيع)")
 
-        tnx = fetch_yahoo("%5ETNX", "15m", "1d")[-5:]
-        if tnx[-1]['c'] < tnx[0]['o']:
-            score_buy += 1
-            details.append("عوائد السندات هابطة")
-        elif tnx[-1]['c'] > tnx[0]['o']:
-            score_sell += 1
-            details.append("عوائد السندات صاعدة")
+        tnx = fetch_yahoo("%5ETNX", "15m", "5d")[-5:]
+        if len(tnx) >= 2:
+            if tnx[-1]['c'] < tnx[0]['o']:
+                score_buy += 1
+                details.append("عوائد السندات هابطة")
+            elif tnx[-1]['c'] > tnx[0]['o']:
+                score_sell += 1
+                details.append("عوائد السندات صاعدة")
 
-        silver = fetch_yahoo("SI=F", "15m", "1d")[-5:]
-        if silver[-1]['c'] > silver[0]['o']:
-            score_buy += 1
-            details.append("الفضة تؤكد الصعود")
-        elif silver[-1]['c'] < silver[0]['o']:
-            score_sell += 1
-            details.append("الفضة تؤكد الهبوط")
+        silver = fetch_yahoo("SI=F", "15m", "5d")[-5:]
+        if len(silver) >= 2:
+            if silver[-1]['c'] > silver[0]['o']:
+                score_buy += 1
+                details.append("الفضة تؤكد الصعود")
+            elif silver[-1]['c'] < silver[0]['o']:
+                score_sell += 1
+                details.append("الفضة تؤكد الهبوط")
     except Exception:
         details.append("بيانات الربط جزئية")
-    return score_buy, score_sell, " | ".join(details)
+    return score_buy, score_sell, " | ".join(details) if details else "لا توجد بيانات ربط"
 
 def run_quant_engine():
     is_safe, news_status = check_news_shield()
@@ -93,6 +105,7 @@ def run_quant_engine():
 
     bars = fetch_yahoo("GC=F", "15m", "5d")[-50:]
     if len(bars) < 40:
+        print("السوق مغلق حالياً أو لا توجد شموع كافية للتحليل الكمي.")
         return None
 
     # 1. خوارزمية VWAP (متوسط السعر المرجح بالحجم)
@@ -233,6 +246,3 @@ def send_alert(res):
 signal = run_quant_engine()
 if signal:
     send_alert(signal)
-    print("تم إرسال تقرير المحرك الكمي بنجاح.")
-else:
-    print("تم الفحص الكمي الشامل: التوافق أقل من 7/10، ننتظر فرصة مثالية.")
